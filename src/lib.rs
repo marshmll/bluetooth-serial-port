@@ -23,7 +23,7 @@
 //! ## Synchronous Connection
 //!
 //! ```ignore
-//! use bluetooth_serial_port::{BtSocket, BtAddr, BtProtocol};
+//! use serial_port_bluetooth::{BtSocket, BtAddr, BtProtocol};
 //! use std::io::{Read, Write};
 //!
 //! // Create a socket
@@ -42,7 +42,7 @@
 //! ## Asynchronous Connection with mio
 //!
 //! ```ignore
-//! use bluetooth_serial_port::{BtSocket, BtAddr, BtProtocol, BtAsync};
+//! use serial_port_bluetooth::{BtSocket, BtAddr, BtProtocol, BtAsync};
 //! use mio::Poll;
 //!
 //! let mut poll = Poll::new()?;

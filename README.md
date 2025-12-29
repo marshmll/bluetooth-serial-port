@@ -43,7 +43,7 @@ serial-port-bluetooth = "0.6"
 ### Scanning for Devices
 
 ```rust
-use bluetooth_serial_port::scan_devices;
+use serial_port_bluetooth::scan_devices;
 
 fn main() {
     // Discover Bluetooth devices in range
@@ -61,7 +61,7 @@ fn main() {
 ### Blocking Connection and Communication
 
 ```rust
-use bluetooth_serial_port::{BtSocket, BtProtocol};
+use serial_port_bluetooth::{BtSocket, BtProtocol};
 use std::io::{Read, Write};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -89,7 +89,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 For non-blocking operations using the [mio](https://github.com/tokio-rs/mio) event loop:
 
 ```rust
-use bluetooth_serial_port::{BtSocket, BtProtocol, BtAsync};
+use serial_port_bluetooth::{BtSocket, BtProtocol, BtAsync};
 use mio::{Poll, Token, Interest};
 use mio::event::Source;
 use std::io::{Read, Write};
@@ -271,7 +271,7 @@ pub fn scan_devices() -> Result<Vec<BtDevice>, BtError> { ... }
 **Example:**
 
 ```rust
-use bluetooth_serial_port::scan_devices;
+use serial_port_bluetooth::scan_devices;
 
 let devices = scan_devices()?;
 for device in devices {
