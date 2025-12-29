@@ -5,8 +5,11 @@ authors = ["Renan Andrade <renandasilvaoliveiraandrade@gmail.com>"]
 edition = "2024"
 description = "Communicate with Bluetooth devices through RFCOMM channels. Fork from bluetooth-serial-port"
 repository = "https://github.com/marshmll/serial-port-bluetooth"
+homepage = "https://github.com/marshmll/serial-port-bluetooth"
+documentation = "https://docs.rs/serial-port-bluetooth"
 readme = "README.md"
 keywords = ["bluetooth", "RFCOMM", "SDP", "SPP"]
+categories = ["hardware-support", "network-programming"]
 license = "MIT"
 
 [dependencies]
@@ -14,8 +17,12 @@ mio = { version = "1.1.1", features = ["os-ext"] }
 nix = "0.30"
 libc = "0.2"
 enum_primitive = "0.1"
+serde = { version = "1.0", optional = true }
+serde_derive = { version = "1.0", optional = true }
 
 [features]
 # Feature to disable any tests which rely on hardware availability
 # eg: tests which attempt to create a BtSocket.
 test_without_hardware = []
+# Enable serialization support for types
+serde = ["dep:serde", "dep:serde_derive"]

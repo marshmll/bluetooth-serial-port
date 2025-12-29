@@ -11,6 +11,13 @@
 //! - **Device Discovery**: Scan for nearby Bluetooth devices
 //! - **Cross-platform**: Linux and Windows support (Linux fully implemented, Windows stubbed)
 //!
+//! # Thread Safety
+//!
+//! - `BtSocket` is not `Send` or `Sync` due to platform-specific file descriptor ownership
+//! - Use one socket per thread or wrap in a mutex if sharing across threads
+//! - `BtAddr`, `BtDevice`, and `BtProtocol` are `Send + Sync` and safe for concurrent access
+//! - Device scanning (`scan_devices`) performs hardware I/O and should be called from a dedicated task
+//!
 //! # Quick Start
 //!
 //! ## Synchronous Connection

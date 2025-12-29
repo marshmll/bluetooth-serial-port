@@ -11,6 +11,28 @@ use crate::platform;
 /// This socket type supports both synchronous and asynchronous I/O.
 /// It implements `std::io::{Read, Write}` for blocking operations and
 /// `mio::event::Source` for non-blocking event-driven operations.
+///
+/// # Thread Safety
+///
+/// This type is **not** `Send` or `Sync` due to platform-specific file descriptor ownership.
+/// Each socket is tied to the thread that created it. If you need to share a socket across
+/// threads, wrap it in a `std::sync::Mutex` or use thread-local storage.
+///
+/// # Examples
+///
+/// ```no_run
+/// use serial_port_bluetooth::{BtSocket, BtProtocol};
+/// use std::io::{Read, Write};
+///
+/// let mut socket = BtSocket::new(BtProtocol::RFCOMM)?;
+/// let addr = "00:1A:7D:DA:71:13".parse()?;
+/// socket.connect(addr)?;
+///
+/// let mut buffer = [0; 128];
+/// let n = socket.read(&mut buffer)?;
+/// socket.write_all(b"Hello")?;
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
 #[derive(Debug)]
 pub struct BtSocket(platform::BtSocket);
 
@@ -22,6 +44,15 @@ impl BtSocket {
     ///
     /// # Returns
     /// A new `BtSocket` that must be connected before use.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use serial_port_bluetooth::{BtSocket, BtProtocol};
+    ///
+    /// let socket = BtSocket::new(BtProtocol::RFCOMM)?;
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
     pub fn new(protocol: BtProtocol) -> Result<BtSocket, BtError> {
         Ok(From::from(platform::BtSocket::new(protocol)?))
     }
@@ -38,6 +69,18 @@ impl BtSocket {
     /// # Blocking
     /// This function blocks for several seconds while discovering services and establishing
     /// the connection. For non-blocking operation, use `connect_async()` with a mio event loop.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use serial_port_bluetooth::{BtSocket, BtProtocol};
+    /// use std::str::FromStr;
+    ///
+    /// let mut socket = BtSocket::new(BtProtocol::RFCOMM)?;
+    /// let addr = "00:1A:7D:DA:71:13".parse()?;
+    /// socket.connect(addr)?;
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
     pub fn connect(&mut self, addr: BtAddr) -> Result<(), BtError> {
         // Create temporary `mio` event loop
         let mut evtloop = mio::Poll::new().map_err(|e| BtError::Desc(format!("Failed to create poll: {}", e)))?;
@@ -95,6 +138,29 @@ impl BtSocket {
     ///
     /// # Returns
     /// A `BtSocketConnect` object that manages the connection process
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use serial_port_bluetooth::{BtSocket, BtProtocol, BtAsync};
+    /// use mio::{Poll, Token, Interest};
+    /// use std::str::FromStr;
+    ///
+    /// let mut socket = BtSocket::new(BtProtocol::RFCOMM)?;
+    /// let addr = "00:1A:7D:DA:71:13".parse()?;
+    /// let mut connect = socket.connect_async(addr);
+    /// let mut poll = Poll::new()?;
+    ///
+    /// loop {
+    ///     match connect.advance()? {
+    ///         BtAsync::Done => break,
+    ///         BtAsync::WaitFor(source, interest) => {
+    ///             poll.registry().register(source, Token(0), interest)?;
+    ///         }
+    ///     }
+    /// }
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
     pub fn connect_async(&'_ mut self, addr: BtAddr) -> BtSocketConnect<'_> {
         BtSocketConnect(self.0.connect(addr))
     }
@@ -140,7 +206,24 @@ impl Write for BtSocket {
 ///
 /// This enum is returned by `BtSocketConnect::advance()` and indicates what action the
 /// caller should take to progress the connection establishment.
-#[allow(missing_debug_implementations)] // Trait objects don't implement `Debug`
+///
+/// # Examples
+///
+/// ```ignore
+/// use serial_port_bluetooth::BtAsync;
+///
+/// // Pattern match on the result of advance()
+/// match connect.advance()? {
+///     BtAsync::WaitFor(source, interest) => {
+///         // Register the source with mio
+///         poll.registry().register(source, token, interest)?;
+///     }
+///     BtAsync::Done => {
+///         // Connection is complete
+///         break;
+///     }
+/// }
+/// ```
 pub enum BtAsync<'a> {
     /// The socket needs to be monitored for a specific event.
     ///
@@ -158,6 +241,15 @@ pub enum BtAsync<'a> {
     Done,
 }
 
+impl<'a> std::fmt::Debug for BtAsync<'a> {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self {
+            BtAsync::WaitFor(_, interest) => f.debug_tuple("WaitFor").field(&"<trait object Source>").field(interest).finish(),
+            BtAsync::Done => f.debug_tuple("Done").finish(),
+        }
+    }
+}
+
 /// Manages an asynchronous Bluetooth connection process.
 ///
 /// This type is returned by `BtSocket::connect_async()` and encapsulates the state machine
@@ -172,6 +264,25 @@ impl<'a> BtSocketConnect<'a> {
     /// It returns `BtAsync::WaitFor` when you need to wait for I/O events, which you should
     /// register with a mio event loop. When it returns `BtAsync::Done`, the connection is
     /// complete and the socket is ready for use.
+    ///
+    /// # Errors
+    ///
+    /// Returns a `BtError` if the connection fails, such as:
+    /// - Device not found or unreachable
+    /// - Service discovery fails
+    /// - Connection timeout
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// # use serial_port_bluetooth::{BtAsync, BtSocketConnect};
+    /// # let mut connect: BtSocketConnect = todo!();
+    /// match connect.advance()? {
+    ///     BtAsync::Done => println!("Connected!"),
+    ///     BtAsync::WaitFor(_, _) => println!("Waiting for socket..."),
+    /// }
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
     pub fn advance(&mut self) -> Result<BtAsync<'_>, BtError> {
         self.0.advance()
     }
@@ -185,6 +296,18 @@ impl<'a> BtSocketConnect<'a> {
 /// # Blocking
 /// This function blocks for several seconds while scanning. The exact duration depends on
 /// the Bluetooth stack but is typically 8-10 seconds.
+///
+/// # Examples
+///
+/// ```no_run
+/// use serial_port_bluetooth::scan_devices;
+///
+/// let devices = scan_devices()?;
+/// for device in devices {
+///     println!("{} - {}", device.name, device.addr);
+/// }
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
 pub fn scan_devices() -> Result<Vec<BtDevice>, BtError> {
     platform::scan_devices()
 }
@@ -193,6 +316,15 @@ pub fn scan_devices() -> Result<Vec<BtDevice>, BtError> {
 ///
 /// This enum represents all possible error conditions that can arise from Bluetooth operations,
 /// including connection failures, I/O errors, and system-level errors from BlueZ.
+///
+/// # Examples
+///
+/// ```
+/// use serial_port_bluetooth::BtError;
+///
+/// let err = BtError::Desc("Connection failed".to_string());
+/// eprintln!("Error: {}", err);
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BtError {
     /// An unknown error occurred with no additional information.
@@ -232,7 +364,7 @@ impl std::error::Error for BtError {
 ///
 /// Represents a Bluetooth device address. Can be parsed from strings like "00:1A:7D:DA:71:13".
 #[repr(C, packed)]
-#[derive(Copy, Clone, PartialEq, Eq)]
+#[derive(Copy, Clone, PartialEq, Eq, Hash, Ord, PartialOrd)]
 pub struct BtAddr(pub [u8; 6]);
 
 impl std::fmt::Debug for BtAddr {
@@ -245,8 +377,50 @@ impl std::fmt::Debug for BtAddr {
     }
 }
 
+impl std::fmt::Display for BtAddr {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(
+            f,
+            "{:02X}:{:02X}:{:02X}:{:02X}:{:02X}:{:02X}",
+            self.0[0], self.0[1], self.0[2], self.0[3], self.0[4], self.0[5]
+        )
+    }
+}
+
+impl str::FromStr for BtAddr {
+    type Err = ();
+
+    fn from_str(s: &str) -> Result<BtAddr, ()> {
+        let splits_iter = s.split(':');
+        let mut addr = BtAddr::any();
+        let mut i = 0;
+        for split_str in splits_iter {
+            if i == 6 || split_str.len() != 2 {
+                return Err(());
+            } // only 6 values (0 <= i <= 5) are allowed
+            let high = (split_str.as_bytes()[0] as char).to_digit(16).ok_or(())?;
+            let low = (split_str.as_bytes()[1] as char).to_digit(16).ok_or(())?;
+            addr.0[i] = (high * 16 + low) as u8;
+            i += 1;
+        }
+        if i != 6 {
+            return Err(());
+        }
+        Ok(addr)
+    }
+}
+
 impl BtAddr {
     /// Returns the MAC address `00:00:00:00:00:00`
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use serial_port_bluetooth::BtAddr;
+    ///
+    /// let any_addr = BtAddr::any();
+    /// assert_eq!(any_addr.to_string(), "00:00:00:00:00:00");
+    /// ```
     pub fn any() -> BtAddr {
         BtAddr([0, 0, 0, 0, 0, 0])
     }
@@ -274,37 +448,20 @@ impl BtAddr {
         // Public address structure contents are always big-endian
         self
     }
-
-    /// Converts a string of the format `XX:XX:XX:XX:XX:XX` to a `BtAddr`.
-    pub fn from_str(s: &str) -> Result<BtAddr, ()> {
-        let splits_iter = s.split(':');
-        let mut addr = BtAddr::any();
-        let mut i = 0;
-        for split_str in splits_iter {
-            if i == 6 || split_str.len() != 2 {
-                return Err(());
-            } // only 6 values (0 <= i <= 5) are allowed
-            let high = (split_str.as_bytes()[0] as char).to_digit(16).ok_or(())?;
-            let low = (split_str.as_bytes()[1] as char).to_digit(16).ok_or(())?;
-            addr.0[i] = (high * 16 + low) as u8;
-            i += 1;
-        }
-        if i != 6 {
-            return Err(());
-        }
-        Ok(addr)
-    }
-
-    /// Converts `BtAddr` to a string of the format `XX:XX:XX:XX:XX:XX`.
-    pub fn to_string(&self) -> String {
-        format!(
-            "{:02X}:{:02X}:{:02X}:{:02X}:{:02X}:{:02X}",
-            self.0[0], self.0[1], self.0[2], self.0[3], self.0[4], self.0[5]
-        )
-    }
 }
 
 /// A device with its a name and address.
+///
+/// # Examples
+///
+/// ```
+/// use serial_port_bluetooth::BtDevice;
+/// use std::str::FromStr;
+///
+/// let addr = "00:1A:7D:DA:71:13".parse().unwrap();
+/// let device = BtDevice::new("My Device".to_string(), addr);
+/// println!("{}", device);  // Prints: My Device (00:1A:7D:DA:71:13)
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BtDevice {
     /// The name of the device.
@@ -314,10 +471,16 @@ pub struct BtDevice {
     pub addr: BtAddr,
 }
 
+impl std::fmt::Display for BtDevice {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "{} ({})", self.name, self.addr)
+    }
+}
+
 /// The Bluetooth protocol you can use with this libary.
 ///
 /// Will probably be always `RFCOMM`.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub enum BtProtocol {
     // L2CAP = BTPROTO_L2CAP,
     // HCI = BTPROTO_HCI,
@@ -332,6 +495,17 @@ pub enum BtProtocol {
 
 impl BtDevice {
     /// Create a new `BtDevice` manually from a name and addr.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use serial_port_bluetooth::BtDevice;
+    /// use std::str::FromStr;
+    ///
+    /// let addr = "00:1A:7D:DA:71:13".parse().unwrap();
+    /// let device = BtDevice::new("Device Name".to_string(), addr);
+    /// assert_eq!(device.name, "Device Name");
+    /// ```
     pub fn new(name: String, addr: BtAddr) -> BtDevice {
         BtDevice { name: name, addr: addr }
     }
@@ -340,6 +514,7 @@ impl BtDevice {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::str::FromStr;
 
     #[test]
     fn btaddr_from_string() {
