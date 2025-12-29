@@ -1,30 +1,24 @@
 extern crate libc;
-extern crate nix;
 extern crate mio;
+extern crate nix;
 
-use bluetooth::{BtAddr, BtAsync, BtError, BtProtocol};
 use super::sdp::{QueryRFCOMMChannel, QueryRFCOMMChannelStatus};
+use crate::bluetooth::{BtAddr, BtAsync, BtError, BtProtocol};
+use mio::{event::Source, Interest};
 use std;
 use std::io::{Read, Write};
 use std::mem;
-use std::error::Error;
 use std::os::unix::io::{AsRawFd, FromRawFd, RawFd};
-use mio::{Poll, Ready};
 use std::os::unix::net::UnixStream;
-use mio::unix::EventedFd;
-
-
 
 pub fn create_error_from_errno(message: &str, errno: i32) -> BtError {
-    let nix_error = nix::Error::from_errno(nix::Errno::from_i32(errno));
-    BtError::Errno(errno as u32,
-                   format!("{:}: {:}", message, nix_error.description()))
+    BtError::Errno(errno as u32, format!("{}: {}", message, std::io::Error::from_raw_os_error(errno)))
 }
+
 pub fn create_error_from_last(message: &str) -> BtError {
-    create_error_from_errno(message, nix::errno::errno())
+    let errno = nix::errno::Errno::last_raw();
+    create_error_from_errno(message, errno)
 }
-
-
 
 const AF_BLUETOOTH: i32 = 31;
 
@@ -49,17 +43,13 @@ enum BtProtocolBlueZ {
     AVDTP = BTPROTO_AVDTP,
 }
 
-
-
 #[repr(C)]
 #[derive(Copy, Debug, Clone)]
-struct sockaddr_rc {
+struct SockaddrRc {
     rc_family: libc::sa_family_t,
     rc_bdaddr: BtAddr,
     rc_channel: u8,
 }
-
-
 
 #[derive(Debug)]
 pub struct BtSocket {
@@ -70,12 +60,12 @@ impl BtSocket {
     pub fn new(proto: BtProtocol) -> Result<BtSocket, BtError> {
         match proto {
             BtProtocol::RFCOMM => {
-                let fd = unsafe {
-                    libc::socket(AF_BLUETOOTH,
-                                 libc::SOCK_STREAM,
-                                 BtProtocolBlueZ::RFCOMM as i32)
-                };
-                if fd < 0 { Err(create_error_from_last("Failed to create Bluetooth socket")) } else { Ok(BtSocket::from(fd)) }
+                let fd = unsafe { libc::socket(AF_BLUETOOTH, libc::SOCK_STREAM, BtProtocolBlueZ::RFCOMM as i32) };
+                if fd < 0 {
+                    Err(create_error_from_last("Failed to create Bluetooth socket"))
+                } else {
+                    Ok(BtSocket::from(fd))
+                }
             }
         }
     }
@@ -89,27 +79,35 @@ impl BtSocket {
 
 impl From<nix::Error> for BtError {
     fn from(e: nix::Error) -> BtError {
-        BtError::Errno(e.errno() as u32, e.description().to_string())
+        let errno = nix::errno::Errno::last_raw() as u32;
+        BtError::Errno(errno, e.to_string())
     }
 }
 
 impl From<RawFd> for BtSocket {
     fn from(rawfd: RawFd) -> BtSocket {
-        BtSocket { stream: unsafe { UnixStream::from_raw_fd(rawfd) } }
+        BtSocket {
+            stream: unsafe { UnixStream::from_raw_fd(rawfd) },
+        }
     }
 }
 
-impl mio::Evented for BtSocket {
-    fn register(&self, poll: &Poll, token: mio::Token, interest: Ready, opts: mio::PollOpt) -> std::io::Result<()> {
-        EventedFd(&self.stream.as_raw_fd()).register(poll, token, interest, opts)
+impl Source for BtSocket {
+    /// Registers the socket with a mio event registry.
+    ///
+    /// This enables non-blocking polling of the socket for I/O events.
+    fn register(&mut self, registry: &mio::Registry, token: mio::Token, interest: Interest) -> std::io::Result<()> {
+        mio::unix::SourceFd(&self.stream.as_raw_fd()).register(registry, token, interest)
     }
 
-    fn reregister(&self, poll: &Poll, token: mio::Token, interest: Ready, opts: mio::PollOpt) -> std::io::Result<()> {
-        EventedFd(&self.stream.as_raw_fd()).reregister(poll, token, interest, opts)
+    /// Re-registers the socket with updated interest flags.
+    fn reregister(&mut self, registry: &mio::Registry, token: mio::Token, interest: Interest) -> std::io::Result<()> {
+        mio::unix::SourceFd(&self.stream.as_raw_fd()).reregister(registry, token, interest)
     }
 
-    fn deregister(&self, poll: &Poll) -> std::io::Result<()> {
-        EventedFd(&self.stream.as_raw_fd()).deregister(poll)
+    /// Deregisters the socket from the event registry.
+    fn deregister(&mut self, registry: &mio::Registry) -> std::io::Result<()> {
+        mio::unix::SourceFd(&self.stream.as_raw_fd()).deregister(registry)
     }
 }
 
@@ -129,11 +127,13 @@ impl Write for BtSocket {
     }
 }
 
-
 #[derive(Debug)]
 enum BtSocketConnectState {
+    /// Performing Service Discovery Protocol (SDP) query to find the RFCOMM channel
     SDPSearch,
+    /// Establishing the actual RFCOMM connection to the device
     Connect,
+    /// Connection process is complete
     Done,
 }
 
@@ -146,6 +146,7 @@ pub struct BtSocketConnect<'a> {
     query: QueryRFCOMMChannel,
 }
 impl<'a> BtSocketConnect<'a> {
+    /// Creates a new connection state manager for the given socket and address.
     pub fn new(socket: &'a mut BtSocket, addr: BtAddr) -> Self {
         BtSocketConnect {
             addr: addr.clone(),
@@ -156,39 +157,40 @@ impl<'a> BtSocketConnect<'a> {
         }
     }
 
-    pub fn advance(&mut self) -> Result<BtAsync, BtError> {
+    /// Advances the connection state machine to the next step.
+    ///
+    /// This drives both the SDP discovery and connection phases. Returns either:
+    /// - `BtAsync::WaitFor` when the socket or SDP query needs monitoring for events
+    /// - `BtAsync::Done` when the connection is established
+    pub fn advance(&mut self) -> Result<BtAsync<'_>, BtError> {
         match &self.state {
             &BtSocketConnectState::SDPSearch => {
-                match try!(self.query.advance()) {
+                match self.query.advance()? {
                     // Forward SDP's pleas for another round
                     QueryRFCOMMChannelStatus::WaitReadable(fd) => {
                         self.pollfd = fd;
-                        Ok(BtAsync::WaitFor(self, Ready::readable()))
+                        Ok(BtAsync::WaitFor(self, Interest::READABLE))
                     }
 
                     QueryRFCOMMChannelStatus::WaitWritable(fd) => {
                         self.pollfd = fd;
-                        Ok(BtAsync::WaitFor(self, Ready::writable()))
+                        Ok(BtAsync::WaitFor(self, Interest::WRITABLE))
                     }
 
                     // Received channel number, start actual connection
                     QueryRFCOMMChannelStatus::Done(channel) => {
-                        let full_address: sockaddr_rc = sockaddr_rc {
+                        let full_address: SockaddrRc = SockaddrRc {
                             rc_family: AF_BLUETOOTH as u16,
                             rc_bdaddr: self.addr,
                             rc_channel: channel,
                         };
 
                         self.pollfd = self.socket.stream.as_raw_fd();
-                        if unsafe {
-                            libc::connect(self.pollfd,
-                                          mem::transmute(&full_address),
-                                          mem::size_of::<sockaddr_rc>() as u32)
-                        } < 0 {
+                        if unsafe { libc::connect(self.pollfd, mem::transmute(&full_address), size_of::<SockaddrRc>() as u32) } < 0 {
                             Err(create_error_from_last("Failed to connect() to target device"))
                         } else {
                             self.state = BtSocketConnectState::Connect;
-                            Ok(BtAsync::WaitFor(self, Ready::writable()))
+                            Ok(BtAsync::WaitFor(self, Interest::WRITABLE))
                         }
                     }
                 }
@@ -196,17 +198,18 @@ impl<'a> BtSocketConnect<'a> {
 
             &BtSocketConnectState::Connect => {
                 // First check if socket is actually connected using `getpeername()`
-                let mut full_address: sockaddr_rc = sockaddr_rc {
+                let mut full_address: SockaddrRc = SockaddrRc {
                     rc_family: AF_BLUETOOTH as u16,
                     rc_bdaddr: BtAddr::any(),
                     rc_channel: 0,
                 };
-                let mut socklen: libc::socklen_t = mem::size_of::<sockaddr_rc>() as libc::socklen_t;
+                let mut socklen: libc::socklen_t = size_of::<SockaddrRc>() as libc::socklen_t;
                 if unsafe { libc::getpeername(self.pollfd, mem::transmute(&mut full_address), &mut socklen) } < 0 {
-                    if nix::Errno::last() == nix::Errno::ENOTCONN {
+                    if nix::errno::Errno::last_raw() == libc::ENOTCONN {
                         // Connection has failed – obtain actual error code using `read()`
                         let mut buf = [0u8; 1];
-                        nix::unistd::read(self.pollfd, &mut buf).unwrap_err();
+                        use std::os::unix::io::BorrowedFd;
+                        let _result = nix::unistd::read(unsafe { BorrowedFd::borrow_raw(self.pollfd) }, &mut buf);
                         Err(create_error_from_last("Failed to connect() to target device"))
                     } else {
                         // Some unexpected error
@@ -225,16 +228,16 @@ impl<'a> BtSocketConnect<'a> {
     }
 }
 
-impl<'a> mio::Evented for BtSocketConnect<'a> {
-    fn register(&self, poll: &Poll, token: mio::Token, interest: Ready, opts: mio::PollOpt) -> std::io::Result<()> {
-        EventedFd(&self.pollfd).register(poll, token, interest, opts)
+impl<'a> Source for BtSocketConnect<'a> {
+    fn register(&mut self, registry: &mio::Registry, token: mio::Token, interest: Interest) -> std::io::Result<()> {
+        mio::unix::SourceFd(&self.pollfd).register(registry, token, interest)
     }
 
-    fn reregister(&self, poll: &Poll, token: mio::Token, interest: Ready, opts: mio::PollOpt) -> std::io::Result<()> {
-        EventedFd(&self.pollfd).reregister(poll, token, interest, opts)
+    fn reregister(&mut self, registry: &mio::Registry, token: mio::Token, interest: Interest) -> std::io::Result<()> {
+        mio::unix::SourceFd(&self.pollfd).reregister(registry, token, interest)
     }
 
-    fn deregister(&self, poll: &Poll) -> std::io::Result<()> {
-        EventedFd(&self.pollfd).deregister(poll)
+    fn deregister(&mut self, registry: &mio::Registry) -> std::io::Result<()> {
+        mio::unix::SourceFd(&self.pollfd).deregister(registry)
     }
 }

@@ -1,30 +1,35 @@
-extern crate bluetooth_serial_port;
 extern crate mio;
-use bluetooth_serial_port::{BtProtocol, BtSocket};
+extern crate serial_port_bluetooth;
+use mio::{Interest, Poll, Token};
+use serial_port_bluetooth::{BtProtocol, BtSocket};
 use std::io::{Read, Write};
-use mio::{Poll, PollOpt, Token, Ready};
 
-fn main() {
+fn main() -> Result<(), Box<dyn std::error::Error>> {
     // scan for devices
-    let devices = bluetooth_serial_port::scan_devices().unwrap();
-    if devices.len() == 0 { panic!("No devices found"); }
+    let devices = serial_port_bluetooth::scan_devices()?;
+    if devices.len() == 0 {
+        panic!("No devices found");
+    }
 
     // "device.addr" is the MAC address of the device
     let device = &devices[0];
     println!("Connecting to `{}` ({})", device.name, device.addr.to_string());
 
     // create and connect the RFCOMM socket
-    let mut socket = BtSocket::new(BtProtocol::RFCOMM).unwrap();
-    socket.connect(device.addr).unwrap();
+    let mut socket = BtSocket::new(BtProtocol::RFCOMM)?;
+    socket.connect(device.addr)?;
 
     // BtSocket implements the `Read` and `Write` traits (they're blocking)
     let mut buffer = [0; 10];
-    let num_bytes_read = socket.read(&mut buffer[..]).unwrap();
-    let num_bytes_written = socket.write(&buffer[0..num_bytes_read]).unwrap();
+    let num_bytes_read = socket.read(&mut buffer[..])?;
+    let num_bytes_written = socket.write(&buffer[0..num_bytes_read])?;
     println!("Read `{}` bytes, wrote `{}` bytes", num_bytes_read, num_bytes_written);
 
-    // BtSocket also implements `mio::Evented` for async IO
-    let poll = Poll::new().unwrap();
-    poll.register(&socket, Token(0), Ready::readable() | Ready::writable(), PollOpt::edge() | PollOpt::oneshot()).unwrap();
+    // BtSocket also implements `mio::event::Source` for async IO
+    let poll = Poll::new()?;
+    let mut socket = BtSocket::new(BtProtocol::RFCOMM)?;
+    socket.connect(device.addr)?;
+    poll.registry().register(&mut socket, Token(0), Interest::READABLE | Interest::WRITABLE)?;
     // loop { ... poll events and wait for socket to be readable/writable ... }
+    Ok(())
 }

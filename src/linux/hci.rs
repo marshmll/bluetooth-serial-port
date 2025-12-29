@@ -1,22 +1,19 @@
 extern crate libc;
-extern crate nix;
 extern crate mio;
-
+extern crate nix;
 
 use super::ffi::*;
 use super::socket::create_error_from_last;
 
-use bluetooth::{BtAddr, BtDevice, BtError};
+use crate::bluetooth::{BtAddr, BtDevice, BtError};
 
 use self::libc::close;
-use std::os::raw::*;
 use std::ffi::CStr;
+use std::os::raw::*;
 use std::ptr;
 
-
 #[repr(C, packed)]
-#[derive(Copy, Clone)]
-#[derive(Debug)]
+#[derive(Copy, Clone, Debug)]
 pub struct InquiryInfo {
     pub bdaddr: BtAddr,
     pub pscan_rep_mode: uint8_t,
@@ -34,10 +31,10 @@ impl ::std::default::Default for InquiryInfo {
 
 const IREQ_CACHE_FLUSH: c_long = 1;
 
-// BlueZ funcitons
+// BlueZ functions
 #[cfg(target_os = "linux")]
-#[link(name="bluetooth")]
-extern "C" {
+#[link(name = "bluetooth")]
+unsafe extern "C" {
     fn hci_get_route(addr: *mut BtAddr) -> c_int /* device_id */;
     fn hci_open_dev(device_id: c_int) -> c_int /* socket to local bluetooth adapter */;
 
@@ -63,12 +60,14 @@ pub fn scan_devices() -> Result<Vec<BtDevice>, BtError> {
     let timeout = 1; // 1.28 sec
     let flags = IREQ_CACHE_FLUSH;
     let number_responses = unsafe {
-        hci_inquiry(device_id,
-                    timeout,
-                    inquiry_infos.len() as c_int,
-                    ptr::null(),
-                    &mut ::std::mem::transmute(&mut inquiry_infos[0]),
-                    flags)
+        hci_inquiry(
+            device_id,
+            timeout,
+            inquiry_infos.len() as c_int,
+            ptr::null(),
+            &mut ::std::mem::transmute(&mut inquiry_infos[0]),
+            flags,
+        )
     };
     if number_responses < 0 {
         return Err(create_error_from_last("hci_inquiry(): Scanning remote bluetooth devices failed"));
@@ -79,13 +78,7 @@ pub fn scan_devices() -> Result<Vec<BtDevice>, BtError> {
     let mut devices = Vec::with_capacity(inquiry_infos.len());
     for inquiry_info in &inquiry_infos {
         let mut cname = [0; 256];
-        let name = if unsafe {
-            hci_read_remote_name(local_socket,
-                                 &inquiry_info.bdaddr,
-                                 cname.len() as c_int,
-                                 &mut cname[0],
-                                 0)
-        } < 0 {
+        let name = if unsafe { hci_read_remote_name(local_socket, &inquiry_info.bdaddr, cname.len() as c_int, &mut cname[0], 0) } < 0 {
             "[unknown]".to_string()
         } else {
             unsafe { CStr::from_ptr(&cname[0]) }.to_string_lossy().into_owned()

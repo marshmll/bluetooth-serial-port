@@ -4,19 +4,18 @@ use super::ffi::*;
 use super::socket::create_error_from_errno;
 use super::socket::create_error_from_last;
 
-use bluetooth::{BtAddr, BtError};
+use crate::bluetooth::{BtAddr, BtError};
 
+use enum_primitive::FromPrimitive;
 use std::mem;
-use std::ptr;
-use std::slice;
 use std::os::raw::*;
 use std::os::unix;
-use enum_primitive::FromPrimitive;
+use std::ptr;
+use std::slice;
 
 #[repr(C)]
-#[derive(Copy, Clone)]
-#[derive(Debug)]
-struct sdp_session_t {
+#[derive(Copy, Clone, Debug)]
+struct SdpSessionT {
     sock: unix::io::RawFd,
     state: c_int,
     local: c_int,
@@ -24,40 +23,37 @@ struct sdp_session_t {
     tid: uint16_t,
     priv_: *mut c_void,
 }
-impl ::std::default::Default for sdp_session_t {
+impl ::std::default::Default for SdpSessionT {
     fn default() -> Self {
         unsafe { ::std::mem::zeroed() }
     }
 }
 
 #[repr(C)]
-#[derive(Copy, Clone)]
-#[derive(Debug)]
-struct uuid_union_t {
+#[derive(Copy, Clone, Debug)]
+struct UuidUnionT {
     _bindgen_data_: [u32; 4usize],
 }
 
 #[repr(C)]
-#[derive(Copy, Clone)]
-#[derive(Debug)]
-struct uuid_t {
+#[derive(Copy, Clone, Debug)]
+struct UuidT {
     pub type_: uint8_t,
-    pub value: uuid_union_t,
+    pub value: UuidUnionT,
 }
-impl ::std::default::Default for uuid_t {
+impl ::std::default::Default for UuidT {
     fn default() -> Self {
         unsafe { ::std::mem::zeroed() }
     }
 }
 
 #[repr(C)]
-#[derive(Copy, Clone)]
-#[derive(Debug)]
-struct sdp_list_t {
-    next: *mut sdp_list_t,
+#[derive(Copy, Clone, Debug)]
+struct SdpListT {
+    next: *mut SdpListT,
     data: *mut c_void,
 }
-impl ::std::default::Default for sdp_list_t {
+impl ::std::default::Default for SdpListT {
     fn default() -> Self {
         unsafe { ::std::mem::zeroed() }
     }
@@ -72,59 +68,54 @@ pub enum SdpAttrReqType {
     Range = 2,
 }
 
-
 #[repr(C)]
-#[derive(Copy, Clone)]
-#[derive(Debug)]
-struct sdp_record_t {
+#[derive(Copy, Clone, Debug)]
+struct SdpRecordT {
     pub handle: uint32_t,
-    pub pattern: *mut sdp_list_t,
-    pub attrlist: *mut sdp_list_t,
-    pub svclass: uuid_t,
+    pub pattern: *mut SdpListT,
+    pub attrlist: *mut SdpListT,
+    pub svclass: UuidT,
     _bindgen_padding_0_: [u8; 4usize],
 }
-impl ::std::default::Default for sdp_record_t {
+impl ::std::default::Default for SdpRecordT {
     fn default() -> Self {
         unsafe { ::std::mem::zeroed() }
     }
 }
 
-
 #[repr(C)]
-#[derive(Copy, Clone)]
-#[derive(Debug)]
-struct sdp_val_union_t {
+#[derive(Copy, Clone, Debug)]
+struct SdpValUnionT {
     _bindgen_data_: [u64; 3usize],
 }
-impl sdp_val_union_t {
+impl SdpValUnionT {
     unsafe fn uint8(&mut self) -> *mut uint8_t {
-        let raw: *mut u8 = ::std::mem::transmute(&self._bindgen_data_);
-        ::std::mem::transmute(raw.offset(0))
+        let raw: *mut u8 = unsafe { ::std::mem::transmute(&self._bindgen_data_) };
+        unsafe { ::std::mem::transmute(raw.offset(0)) }
     }
-    unsafe fn uuid(&mut self) -> *mut uuid_t {
-        let raw: *mut u8 = ::std::mem::transmute(&self._bindgen_data_);
-        ::std::mem::transmute(raw.offset(0))
+    unsafe fn uuid(&mut self) -> *mut UuidT {
+        let raw: *mut u8 = unsafe { ::std::mem::transmute(&self._bindgen_data_) };
+        unsafe { ::std::mem::transmute(raw.offset(0)) }
     }
 }
 
 #[repr(C)]
-#[derive(Copy, Clone)]
-#[derive(Debug)]
-struct sdp_data_t {
+#[derive(Copy, Clone, Debug)]
+struct SdpDataT {
     dtd: uint8_t,
     attr_id: uint16_t,
-    val: sdp_val_union_t,
-    next: *mut sdp_data_t,
+    val: SdpValUnionT,
+    next: *mut SdpDataT,
     unit_size: c_int,
     _bindgen_padding_0_: [u8; 4usize],
 }
-impl ::std::default::Default for sdp_data_t {
+impl ::std::default::Default for SdpDataT {
     fn default() -> Self {
         unsafe { ::std::mem::zeroed() }
     }
 }
 
-enum_from_primitive!{
+enum_from_primitive! {
     enum SdpPdu {
         DataNil            = 0x00,
         Uint8               = 0x08,
@@ -178,36 +169,37 @@ enum SdpProtoUuid {
 }
 
 #[cfg(target_os = "linux")]
-#[link(name="bluetooth")]
-extern "C" {
-    fn sdp_connect(src: *const BtAddr, dst: *const BtAddr, flags: uint32_t) -> *mut sdp_session_t;
+#[link(name = "bluetooth")]
+unsafe extern "C" {
+    fn sdp_connect(src: *const BtAddr, dst: *const BtAddr, flags: uint32_t) -> *mut SdpSessionT;
 
-    fn sdp_uuid16_create(uuid: *mut uuid_t, data: uint16_t) -> *mut uuid_t;
-    fn sdp_list_append(list: *mut sdp_list_t, d: *mut c_void) -> *mut sdp_list_t;
+    fn sdp_uuid16_create(uuid: *mut UuidT, data: uint16_t) -> *mut UuidT;
+    fn sdp_list_append(list: *mut SdpListT, d: *mut c_void) -> *mut SdpListT;
 
-    fn sdp_service_search_attr_async(session: *mut sdp_session_t,
-                                     search: *const sdp_list_t,
-                                     reqtype: SdpAttrReqType,
-                                     attrid_list: *const sdp_list_t)
-                                     -> c_int;
-    fn sdp_process(session: *mut sdp_session_t) -> c_int;
-    fn sdp_get_error(session: *mut sdp_session_t) -> c_int;
-    fn sdp_set_notify(session: *mut sdp_session_t,
-                      func: Option<unsafe extern "C" fn(u8, u16, *const u8, usize, *mut c_void)>,
-                      udata: *mut c_void)
-                      -> c_int;
+    fn sdp_service_search_attr_async(
+        session: *mut SdpSessionT,
+        search: *const SdpListT,
+        reqtype: SdpAttrReqType,
+        attrid_list: *const SdpListT,
+    ) -> c_int;
+    fn sdp_process(session: *mut SdpSessionT) -> c_int;
+    fn sdp_get_error(session: *mut SdpSessionT) -> c_int;
+    fn sdp_set_notify(
+        session: *mut SdpSessionT,
+        func: Option<unsafe extern "C" fn(u8, u16, *const u8, usize, *mut c_void)>,
+        udata: *mut c_void,
+    ) -> c_int;
 
     fn sdp_extract_seqtype(buf: *const u8, bufsize: c_int, dtdp: *mut u8, size: *mut c_int) -> c_int;
-    fn sdp_extract_pdu(pdata: *const u8, bufsize: c_int, scanned: *mut c_int) -> *mut sdp_record_t;
+    fn sdp_extract_pdu(pdata: *const u8, bufsize: c_int, scanned: *mut c_int) -> *mut SdpRecordT;
 
-    fn sdp_get_access_protos(rec: *const sdp_record_t, protos: *mut *mut sdp_list_t) -> c_int;
-    fn sdp_uuid_to_proto(uuid: *mut uuid_t) -> c_int;
+    fn sdp_get_access_protos(rec: *const SdpRecordT, protos: *mut *mut SdpListT) -> c_int;
+    fn sdp_uuid_to_proto(uuid: *mut UuidT) -> c_int;
 
-    fn sdp_list_free(list: *mut sdp_list_t, free_func: *const c_void);
-    fn sdp_close(session: *mut sdp_session_t) -> c_int;
-    fn sdp_record_free(rec: *mut sdp_record_t);
+    fn sdp_list_free(list: *mut SdpListT, free_func: *const c_void);
+    fn sdp_close(session: *mut SdpSessionT) -> c_int;
+    fn sdp_record_free(rec: *mut SdpRecordT);
 }
-
 
 #[derive(Debug)]
 enum QueryRFCOMMChannelState {
@@ -227,7 +219,7 @@ pub enum QueryRFCOMMChannelStatus {
 #[derive(Debug)]
 pub struct QueryRFCOMMChannel {
     addr: BtAddr,
-    session: *mut sdp_session_t,
+    session: *mut SdpSessionT,
     state: QueryRFCOMMChannelState,
 
     response: Option<Result<u8, BtError>>,
@@ -245,30 +237,43 @@ impl QueryRFCOMMChannel {
 
     unsafe extern "C" fn notify_cb(_: u8, status: u16, rsp: *const u8, size: usize, this_ptr: *mut c_void) {
         fn make_status_error(message: &str) -> BtError {
-            BtError::Desc(format!("sdp_service_search_attr_async(): Protocol error: {}",
-                                  message))
+            BtError::Desc(format!("sdp_service_search_attr_async(): Protocol error: {}", message))
         }
 
-        let this = &mut *(this_ptr as *mut Self);
+        let this = unsafe { &mut *(this_ptr as *mut Self) };
 
         this.response = Some(match status {
-            0 => Self::parse_response(slice::from_raw_parts(rsp, size)),
-            
-            0x0001 => // SDP_INVALID_VERSION
-                Err(make_status_error("Invalid version")),
-            0x0002 => // SDP_INVALID_RECORD_HANDLE
-                Err(make_status_error("Invalid record handle")),
-            0x0003 => // SDP_INVALID_SYNTAX
-                Err(make_status_error("Invalid syntax")),
-            0x0004 => // SDP_INVALID_PDU_SIZE
-                Err(make_status_error("Invalid PDU size")),
-            0x0005 => // SDP_INVALID_CSTATE
-                Err(make_status_error("Invalid CState")),
-            _      =>
-                Err(create_error_from_errno(
-                        "sdp_service_search_attr_async(): Service record search failed",
-                        sdp_get_error(this.session)
-                ))
+            0 => Self::parse_response(unsafe { slice::from_raw_parts(rsp, size) }),
+
+            0x0001 =>
+            // SDP_INVALID_VERSION
+            {
+                Err(make_status_error("Invalid version"))
+            }
+            0x0002 =>
+            // SDP_INVALID_RECORD_HANDLE
+            {
+                Err(make_status_error("Invalid record handle"))
+            }
+            0x0003 =>
+            // SDP_INVALID_SYNTAX
+            {
+                Err(make_status_error("Invalid syntax"))
+            }
+            0x0004 =>
+            // SDP_INVALID_PDU_SIZE
+            {
+                Err(make_status_error("Invalid PDU size"))
+            }
+            0x0005 =>
+            // SDP_INVALID_CSTATE
+            {
+                Err(make_status_error("Invalid CState"))
+            }
+            _ => Err(create_error_from_errno(
+                "sdp_service_search_attr_async(): Service record search failed",
+                unsafe { sdp_get_error(this.session) },
+            )),
         });
     }
 
@@ -279,12 +284,7 @@ impl QueryRFCOMMChannel {
         // Response is a sequence of sequence(s) for one or
         // more data element sequence(s) representing services
         // for which attributes are returned
-        let mut scanned = unsafe {
-            sdp_extract_seqtype(response.as_ptr(),
-                                response.len() as i32,
-                                &mut data_type,
-                                &mut seqlen)
-        };
+        let mut scanned = unsafe { sdp_extract_seqtype(response.as_ptr(), response.len() as i32, &mut data_type, &mut seqlen) };
 
         let mut channel: Option<u8> = None;
         if scanned > 0 && seqlen > 0 {
@@ -306,22 +306,22 @@ impl QueryRFCOMMChannel {
                 pdata_len = pdata_len - record_size;
 
                 // get a list of the protocol sequences
-                let mut proto_list: *mut sdp_list_t = ptr::null_mut();
+                let mut proto_list: *mut SdpListT = ptr::null_mut();
                 if unsafe { sdp_get_access_protos(record, &mut proto_list) } == 0 {
                     let mut p = proto_list;
 
                     while p != ptr::null_mut() {
-                        let mut pds: *mut sdp_list_t = unsafe { mem::transmute((*p).data) };
+                        let mut pds: *mut SdpListT = unsafe { mem::transmute((*p).data) };
 
                         // go through each protocol list of the protocol sequence
                         while pds != ptr::null_mut() {
-
                             // check the protocol attributes
-                            let mut d: *mut sdp_data_t = unsafe { mem::transmute((*pds).data) };
+                            let mut d: *mut SdpDataT = unsafe { mem::transmute((*pds).data) };
                             let mut proto: Option<c_int> = None;
                             while d != ptr::null_mut() {
                                 match SdpPdu::from_u8(unsafe { *d }.dtd)
-                                    .unwrap_or_else(|| /* something that does not do anything = */ SdpPdu::DataNil) {
+                                    .unwrap_or_else(|| /* something that does not do anything = */ SdpPdu::DataNil)
+                                {
                                     SdpPdu::Uuid16 | SdpPdu::Uuid32 | SdpPdu::Uuid128 => {
                                         proto = Some(unsafe { sdp_uuid_to_proto((*d).val.uuid()) });
                                     }
@@ -357,13 +357,11 @@ impl QueryRFCOMMChannel {
 
     pub fn advance(&mut self) -> Result<QueryRFCOMMChannelStatus, BtError> {
         macro_rules! get_fd {
-            () => {
-                {
-                    assert!(!self.session.is_null());
-                    unsafe { (*self.session).sock }
-                }
-            }
-        };
+            () => {{
+                assert!(!self.session.is_null());
+                unsafe { (*self.session).sock }
+            }};
+        }
 
         match &self.state {
             &QueryRFCOMMChannelState::New => {
@@ -379,7 +377,7 @@ impl QueryRFCOMMChannel {
 
             &QueryRFCOMMChannelState::Connecting => {
                 // specify the UUID of the application we're searching for
-                let mut service_uuid = uuid_t::default();
+                let mut service_uuid = UuidT::default();
                 unsafe { sdp_uuid16_create(&mut service_uuid, SdpProfile::SerialPort as u16) };
                 let search_list = unsafe { sdp_list_append(ptr::null_mut(), mem::transmute(&mut service_uuid)) };
 
@@ -393,12 +391,11 @@ impl QueryRFCOMMChannel {
 
                 // get a list of service records that have the serial port UUID
                 let result = unsafe {
-                    let status = sdp_service_search_attr_async(self.session,
-                                                               search_list,
-                                                               SdpAttrReqType::Range,
-                                                               attrid_list);
+                    let status = sdp_service_search_attr_async(self.session, search_list, SdpAttrReqType::Range, attrid_list);
                     if status < 0 {
-                        Err(create_error_from_last("sdp_service_search_attr_async(): Sending service record search request failed"))
+                        Err(create_error_from_last(
+                            "sdp_service_search_attr_async(): Sending service record search request failed",
+                        ))
                     } else {
                         Ok(())
                     }
@@ -409,7 +406,7 @@ impl QueryRFCOMMChannel {
                 unsafe { sdp_list_free(attrid_list, ptr::null()) };
 
                 // quit if sending service request failed
-                try!(result);
+                result?;
 
                 self.state = QueryRFCOMMChannelState::WaitForData;
                 Ok(QueryRFCOMMChannelStatus::WaitReadable(get_fd!()))

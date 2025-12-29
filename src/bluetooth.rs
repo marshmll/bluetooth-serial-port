@@ -1,31 +1,46 @@
-
+use mio::{self, Interest, event::Source};
 use std;
-use std::result::Result;
 use std::io::{Read, Write};
+use std::result::Result;
 use std::str;
-use mio;
 
-use platform;
+use crate::platform;
 
-/// The bluetooth socket.
+/// A Bluetooth RFCOMM socket for Serial Port Profile (SPP) communication.
 ///
-/// Can be used with `mio::Poll`.
+/// This socket type supports both synchronous and asynchronous I/O.
+/// It implements `std::io::{Read, Write}` for blocking operations and
+/// `mio::event::Source` for non-blocking event-driven operations.
 #[derive(Debug)]
 pub struct BtSocket(platform::BtSocket);
 
 impl BtSocket {
-    /// Create an (still) unconnected socket.
+    /// Creates a new unconnected Bluetooth socket.
+    ///
+    /// # Arguments
+    /// * `protocol` - The Bluetooth protocol to use (currently only `BtProtocol::RFCOMM`)
+    ///
+    /// # Returns
+    /// A new `BtSocket` that must be connected before use.
     pub fn new(protocol: BtProtocol) -> Result<BtSocket, BtError> {
-        Ok(From::from(try!(platform::BtSocket::new(protocol))))
+        Ok(From::from(platform::BtSocket::new(protocol)?))
     }
 
-    /// Connect to the RFCOMM service on remote device with address `addr`. Channel will be
-    /// determined through SDP protocol.
+    /// Synchronously connects to a remote Bluetooth device.
     ///
-    /// This function can block for some seconds.
+    /// This is a blocking operation that establishes an RFCOMM connection to the specified
+    /// device address. The RFCOMM channel is determined automatically using SDP (Service
+    /// Discovery Protocol).
+    ///
+    /// # Arguments
+    /// * `addr` - The MAC address of the device to connect to
+    ///
+    /// # Blocking
+    /// This function blocks for several seconds while discovering services and establishing
+    /// the connection. For non-blocking operation, use `connect_async()` with a mio event loop.
     pub fn connect(&mut self, addr: BtAddr) -> Result<(), BtError> {
         // Create temporary `mio` event loop
-        let evtloop = mio::Poll::new().unwrap();
+        let mut evtloop = mio::Poll::new().map_err(|e| BtError::Desc(format!("Failed to create poll: {}", e)))?;
         let token = mio::Token(0);
         let mut events = mio::Events::with_capacity(2);
 
@@ -33,21 +48,28 @@ impl BtSocket {
         let mut connect = self.0.connect(addr);
 
         loop {
-            match try!(connect.advance()) {
+            match connect.advance()? {
                 BtAsync::WaitFor(evented, interest) => {
                     let mut event_received = false;
                     while !event_received {
                         // Register this, single, event source
-                        evtloop.register(evented, token, interest, mio::PollOpt::oneshot()).unwrap();
+                        evtloop
+                            .registry()
+                            .register(&mut *evented, token, interest)
+                            .map_err(|e| BtError::Desc(format!("Failed to register: {}", e)))?;
 
                         // Wait for it to transition to the requested state
-                        evtloop.poll(&mut events, None).unwrap();
-
+                        evtloop
+                            .poll(&mut events, None)
+                            .map_err(|e| BtError::Desc(format!("Poll failed: {}", e)))?;
 
                         for event in events.iter() {
                             if event.token() == token {
                                 event_received = true;
-                                evtloop.deregister(evented).unwrap();
+                                evtloop
+                                    .registry()
+                                    .deregister(&mut *evented)
+                                    .map_err(|e| BtError::Desc(format!("Failed to deregister: {}", e)))?;
                             }
                         }
                     }
@@ -60,14 +82,20 @@ impl BtSocket {
         }
     }
 
-    /// Connect to the RFCOMM service on remote device with address `addr`. Channel will be
-    /// determined through SDP protocol.
+    /// Initiates an asynchronous (non-blocking) connection to a remote Bluetooth device.
     ///
-    /// This function will return immediately and can therefor not indicate most kinds of failures.
-    /// Once the connection actually has been established or an error has been determined the socket
-    /// will become writable however. It is highly recommended to combine this call with the usage
-    /// of `mio` (or some higher level event loop) to get proper non-blocking behaviour.
-    pub fn connect_async(&mut self, addr: BtAddr) -> BtSocketConnect {
+    /// This function returns immediately and begins the connection process. The actual
+    /// connection state must be monitored by repeatedly calling `advance()` on the returned
+    /// `BtSocketConnect` object within a mio event loop.
+    ///
+    /// The RFCOMM channel is discovered automatically using SDP.
+    ///
+    /// # Arguments
+    /// * `addr` - The MAC address of the device to connect to
+    ///
+    /// # Returns
+    /// A `BtSocketConnect` object that manages the connection process
+    pub fn connect_async(&'_ mut self, addr: BtAddr) -> BtSocketConnect<'_> {
         BtSocketConnect(self.0.connect(addr))
     }
 }
@@ -78,17 +106,17 @@ impl From<platform::BtSocket> for BtSocket {
     }
 }
 
-impl mio::Evented for BtSocket {
-    fn register(&self, poll: &mio::Poll, token: mio::Token, interest: mio::Ready, opts: mio::PollOpt) -> std::io::Result<()> {
-        self.0.register(poll, token, interest, opts)
+impl Source for BtSocket {
+    fn register(&mut self, registry: &mio::Registry, token: mio::Token, interest: Interest) -> std::io::Result<()> {
+        self.0.register(registry, token, interest)
     }
 
-    fn reregister(&self, poll: &mio::Poll, token: mio::Token, interest: mio::Ready, opts: mio::PollOpt) -> std::io::Result<()> {
-        self.0.reregister(poll, token, interest, opts)
+    fn reregister(&mut self, registry: &mio::Registry, token: mio::Token, interest: Interest) -> std::io::Result<()> {
+        self.0.reregister(registry, token, interest)
     }
 
-    fn deregister(&self, poll: &mio::Poll) -> std::io::Result<()> {
-        self.0.deregister(poll)
+    fn deregister(&mut self, registry: &mio::Registry) -> std::io::Result<()> {
+        self.0.deregister(registry)
     }
 }
 
@@ -108,59 +136,85 @@ impl Write for BtSocket {
     }
 }
 
-
-/// What needs to happen to advance to the next state an asynchronous process
-#[allow(missing_debug_implementations)] // `&mio::Evented` doesn't do `Debug`
+/// Represents the state of an asynchronous connection process.
+///
+/// This enum is returned by `BtSocketConnect::advance()` and indicates what action the
+/// caller should take to progress the connection establishment.
+#[allow(missing_debug_implementations)] // Trait objects don't implement `Debug`
 pub enum BtAsync<'a> {
-    /// Caller needs to wait for the given `Evented` object to reach the given `Ready` state
-    WaitFor(&'a mio::Evented, mio::Ready),
+    /// The socket needs to be monitored for a specific event.
+    ///
+    /// Register the provided event source with a mio `Poll` instance, waiting for the
+    /// specified `Interest`. Once the event occurs, call `advance()` again to continue.
+    ///
+    /// # Fields
+    /// * `&'a mut dyn Source` - The event source to register with mio
+    /// * `Interest` - The type of event to wait for (READABLE or WRITABLE)
+    WaitFor(&'a mut dyn Source, Interest),
 
-    /// Asynchronous transaction has completed
+    /// The connection process has completed successfully.
+    ///
+    /// The socket is now connected and ready for reading and writing.
     Done,
 }
 
-
-/// Manages the bluetooth connection process when used from an asynchronous client.
+/// Manages an asynchronous Bluetooth connection process.
+///
+/// This type is returned by `BtSocket::connect_async()` and encapsulates the state machine
+/// for connecting to a remote device without blocking.
 #[derive(Debug)]
 pub struct BtSocketConnect<'a>(platform::BtSocketConnect<'a>);
 
 impl<'a> BtSocketConnect<'a> {
-    /// Advance the connection process to the next state
+    /// Advances the connection process to the next state.
     ///
-    /// Usage: When receiving a new `BtSocketConnect` instance call this function to get the
-    /// connection process started, then wait for the condition requested in `BtAsync` to apply
-    /// (by polling for it in a `mio.Poll` instance in general). Once the condition is met, invoke
-    /// this function again to advance to the next connect step. Repeat this process until you reach
-    /// `BtAsync::Done`, then discard this object and enjoy your established connection.
-    pub fn advance(&mut self) -> Result<BtAsync, BtError> {
+    /// Call this method repeatedly in a loop to drive the asynchronous connection process.
+    /// It returns `BtAsync::WaitFor` when you need to wait for I/O events, which you should
+    /// register with a mio event loop. When it returns `BtAsync::Done`, the connection is
+    /// complete and the socket is ready for use.
+    pub fn advance(&mut self) -> Result<BtAsync<'_>, BtError> {
         self.0.advance()
     }
 }
 
-
-/// Finds a vector of Bluetooth devices in range.
+/// Scans for Bluetooth devices in range.
 ///
-/// This function blocks for some seconds.
+/// Performs a device inquiry to discover nearby Bluetooth devices. Returns information
+/// about each discovered device including its name and MAC address.
+///
+/// # Blocking
+/// This function blocks for several seconds while scanning. The exact duration depends on
+/// the Bluetooth stack but is typically 8-10 seconds.
 pub fn scan_devices() -> Result<Vec<BtDevice>, BtError> {
     platform::scan_devices()
 }
 
-/// Represents an error which occurred in this library.
+/// Errors that can occur when using the Bluetooth library.
+///
+/// This enum represents all possible error conditions that can arise from Bluetooth operations,
+/// including connection failures, I/O errors, and system-level errors from BlueZ.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BtError {
-    /// No specific information is known.
+    /// An unknown error occurred with no additional information.
     Unknown,
 
-    /// On Unix platforms: the error code and an explanation for this error code.
+    /// A Unix system error occurred.
+    ///
+    /// Contains the errno value and a human-readable message from the BlueZ stack.
+    /// The first field is the errno code, the second is the error description.
     Errno(u32, String),
 
-    /// This error only has a description.
+    /// A descriptive error message for higher-level errors.
     Desc(String),
 }
 
 impl std::fmt::Display for BtError {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        write!(f, "{:}", std::error::Error::description(self))
+        match self {
+            BtError::Unknown => write!(f, "Unknown Bluetooth Error"),
+            BtError::Errno(_, message) => write!(f, "{}", message),
+            BtError::Desc(message) => write!(f, "{}", message),
+        }
     }
 }
 
@@ -174,22 +228,20 @@ impl std::error::Error for BtError {
     }
 }
 
-
-/// A 6-byte long MAC address.
+/// A Bluetooth MAC address (48 bits / 6 bytes).
+///
+/// Represents a Bluetooth device address. Can be parsed from strings like "00:1A:7D:DA:71:13".
 #[repr(C, packed)]
 #[derive(Copy, Clone, PartialEq, Eq)]
 pub struct BtAddr(pub [u8; 6]);
 
 impl std::fmt::Debug for BtAddr {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        write!(f,
-               "{:02X}:{:02X}:{:02X}:{:02X}:{:02X}:{:02X}",
-               self.0[0],
-               self.0[1],
-               self.0[2],
-               self.0[3],
-               self.0[4],
-               self.0[5])
+        write!(
+            f,
+            "{:02X}:{:02X}:{:02X}:{:02X}:{:02X}:{:02X}",
+            self.0[0], self.0[1], self.0[2], self.0[3], self.0[4], self.0[5]
+        )
     }
 }
 
@@ -232,8 +284,8 @@ impl BtAddr {
             if i == 6 || split_str.len() != 2 {
                 return Err(());
             } // only 6 values (0 <= i <= 5) are allowed
-            let high = try!((split_str.as_bytes()[0] as char).to_digit(16).ok_or(()));
-            let low = try!((split_str.as_bytes()[1] as char).to_digit(16).ok_or(()));
+            let high = (split_str.as_bytes()[0] as char).to_digit(16).ok_or(())?;
+            let low = (split_str.as_bytes()[1] as char).to_digit(16).ok_or(())?;
             addr.0[i] = (high * 16 + low) as u8;
             i += 1;
         }
@@ -245,16 +297,12 @@ impl BtAddr {
 
     /// Converts `BtAddr` to a string of the format `XX:XX:XX:XX:XX:XX`.
     pub fn to_string(&self) -> String {
-        format!("{:02X}:{:02X}:{:02X}:{:02X}:{:02X}:{:02X}",
-                self.0[0],
-                self.0[1],
-                self.0[2],
-                self.0[3],
-                self.0[4],
-                self.0[5])
+        format!(
+            "{:02X}:{:02X}:{:02X}:{:02X}:{:02X}:{:02X}",
+            self.0[0], self.0[1], self.0[2], self.0[3], self.0[4], self.0[5]
+        )
     }
 }
-
 
 /// A device with its a name and address.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -285,27 +333,28 @@ pub enum BtProtocol {
 impl BtDevice {
     /// Create a new `BtDevice` manually from a name and addr.
     pub fn new(name: String, addr: BtAddr) -> BtDevice {
-        BtDevice {
-            name: name,
-            addr: addr,
-        }
+        BtDevice { name: name, addr: addr }
     }
 }
-
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::ascii::AsciiExt;
 
-    #[test()]
+    #[test]
     fn btaddr_from_string() {
         match BtAddr::from_str("00:00:00:00:00:00") {
             Ok(addr) => assert_eq!(addr, BtAddr([0u8; 6])),
             Err(_) => panic!(""),
         }
 
-        let fail_strings = ["addr : String", "00:00:00:00:00", "00:00:00:00:00:00:00", "-00:00:00:00:00:00", "0G:00:00:00:00:00"];
+        let fail_strings = [
+            "addr : String",
+            "00:00:00:00:00",
+            "00:00:00:00:00:00:00",
+            "-00:00:00:00:00:00",
+            "0G:00:00:00:00:00",
+        ];
         for &s in &fail_strings {
             match BtAddr::from_str(s) {
                 Ok(_) => panic!("Somehow managed to parse \"{}\" as an address?!", s),
@@ -314,13 +363,13 @@ mod tests {
         }
     }
 
-    #[test()]
+    #[test]
     fn btaddr_to_string() {
         assert_eq!(BtAddr::any().to_string(), "00:00:00:00:00:00");
         assert_eq!(BtAddr([1, 2, 3, 4, 5, 6]).to_string(), "01:02:03:04:05:06");
     }
 
-    #[test()]
+    #[test]
     fn btaddr_roundtrips_to_from_str() {
         let addr = BtAddr([0, 22, 4, 1, 33, 192]);
         let addr_string = "00:ff:ee:ee:dd:12";
@@ -330,13 +379,13 @@ mod tests {
     }
 
     #[cfg(not(feature = "test_without_hardware"))]
-    #[test()]
+    #[test]
     fn creates_rfcomm_socket() {
         BtSocket::new(BtProtocol::RFCOMM).unwrap();
     }
 
     #[cfg(not(feature = "test_without_hardware"))]
-    #[test()]
+    #[test]
     fn scans_devices() {
         scan_devices().unwrap();
     }

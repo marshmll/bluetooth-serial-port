@@ -1,16 +1,17 @@
 [package]
-name = "bluetooth-serial-port"
-version = "0.5.1"
-authors = ["Christopher James Halse Rogers <raof@ubuntu.com>", "kaegi <kaegi.dev@gmail.com>"]
-description = "Interact with Bluetooth devices via RFCOMM channels"
-repository = "https://github.com/kaegi/bluetooth-serial-port"
+name = "serial-port-bluetooth"
+version = "0.6.0"
+authors = ["Renan Andrade <renandasilvaoliveiraandrade@gmail.com>"]
+edition = "2024"
+description = "Communicate with Bluetooth devices through RFCOMM channels. Fork from bluetooth-serial-port"
+repository = "https://github.com/marshmll/serial-port-bluetooth"
 readme = "README.md"
 keywords = ["bluetooth", "RFCOMM", "SDP", "SPP"]
 license = "MIT"
 
 [dependencies]
-mio = "0.6"
-nix = "0.7.0"
+mio = { version = "1.1.1", features = ["os-ext"] }
+nix = "0.30"
 libc = "0.2"
 enum_primitive = "0.1"
 
