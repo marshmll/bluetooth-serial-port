@@ -25,7 +25,7 @@ Add this to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-bluetooth-serial-port = "0.6"
+serial-port-bluetooth = "0.6"
 ```
 
 ## Features
