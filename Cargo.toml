@@ -1,6 +1,6 @@
 [package]
 name = "serial-port-bluetooth"
-version = "0.6.0"
+version = "0.6.1"
 authors = ["Renan Andrade <renandasilvaoliveiraandrade@gmail.com>"]
 edition = "2024"
 description = "Communicate with Bluetooth devices through RFCOMM channels. Fork from bluetooth-serial-port"
