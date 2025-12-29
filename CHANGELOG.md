@@ -5,7 +5,11 @@ All notable changes to the `serial-port-bluetooth` project will be documented in
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.6.1] - Current Release
+## [0.6.2] - Current Release
+
+- Fixed docs and examples
+
+## [0.6.1]
 
 ### Added
 
@@ -51,7 +55,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Enhanced debuggability with complete `Debug` implementations
 - Better error handling documentation with specific failure modes
 
-## [0.6.0] - Previous Release
+## [0.6.0]
 
 ### Features
 
